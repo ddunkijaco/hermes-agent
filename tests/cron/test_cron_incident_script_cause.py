@@ -149,6 +149,17 @@ def test_two_bare_asserts_on_different_lines_are_two_incidents(store):
     assert first["id"] != second["id"]
 
 
+def test_different_logged_exceptions_before_the_same_summary_are_two_incidents(store):
+    job = _script_job()
+    rows = []
+    for exception in ("KeyError: 'feed_url'", "FileNotFoundError: [Errno 2] No such file or directory: 'feeds.json'"):
+        _, row = _file(job, _crash('  File "/scripts/job.py", line 5, in <module>', "    load()", exception,
+                                   "2026-12-13 23:33:08,446 WARNING wrote report for 3 feeds"))
+        rows.append(row["id"])
+
+    assert rows[0] != rows[1]
+
+
 @pytest.mark.parametrize("exception", [
     "subprocess.TimeoutExpired: Command '['rsync', '-a']' timed out after 30 seconds",
     "requests.exceptions.ReadTimeout: HTTPSConnectionPool(host='x.test', port=443): Read timed out.",

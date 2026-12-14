@@ -196,6 +196,73 @@ def test_exception_group_traceback_is_keyed_on_the_group():
     assert script_failure_cause(envelope(stderr=stderr)) == "ExceptionGroup: many (2 sub-exceptions)"
 
 
+def test_output_after_a_logged_traceback_is_not_the_cause():
+    """``log.exception(...)`` then more logging, or ``traceback.print_exc()`` then a summary print:
+    the traceback is not the end of the stream, and what follows it is not what broke."""
+    logged = "\n".join([
+        "2026-12-13 23:33:08,445 ERROR import failed",
+        "Traceback (most recent call last):",
+        '  File "/scripts/job.py", line 5, in <module>',
+        "    {}['feed_url']",
+        "    ~~^^^^^^^^^^^^",
+        "KeyError: 'feed_url'",
+        "2026-12-13 23:33:08,446 WARNING wrote report for 3 feeds",
+    ])
+    printed = "\n".join([
+        "Traceback (most recent call last):",
+        '  File "/scripts/job.py", line 3, in <module>',
+        "    int('x')",
+        "    ~~~^^^^^",
+        "ValueError: invalid literal for int() with base 10: 'x'",
+        "processed 41 of 42 rows",
+    ])
+
+    assert script_failure_cause(envelope(stderr=logged)) == "KeyError: 'feed_url'"
+    assert script_failure_cause(envelope(stderr=printed)) == "ValueError: invalid literal for int() with base 10: 'x'"
+
+
+def test_notes_and_multi_line_messages_keep_the_exception_line():
+    frame = ['  File "/scripts/job.py", line 3, in <module>', "    raise e"]
+    cases = {
+        "ValueError: bad row": ["ValueError: bad row", "while importing feed 3"],
+        "ValueError: first line": ["ValueError: first line", "second line"],
+        "pydantic_core._pydantic_core.ValidationError: 1 validation error for M": [
+            "pydantic_core._pydantic_core.ValidationError: 1 validation error for M",
+            "url",
+            "  Field required [type=missing, input_value={}, input_type=dict]",
+        ],
+        'ValueError (File "/scripts/job.py", line 3)': ["ValueError", "feed 3"],
+    }
+    for expected, tail in cases.items():
+        assert script_failure_cause(envelope(stderr=_traceback(*frame, *tail))) == expected
+
+
+def test_forced_colour_traceback_is_read_without_its_escape_codes():
+    """``PYTHON_COLORS=1``/``FORCE_COLOR=1`` colour tracebacks even into a pipe."""
+    stderr = "\n".join([
+        "Traceback (most recent call last):",
+        '  File \x1b[35m"/scripts/job.py"\x1b[0m, line \x1b[35m2\x1b[0m, in \x1b[35m<module>\x1b[0m',
+        "    assert rows",
+        "\x1b[1;35mAssertionError\x1b[0m",
+    ])
+
+    assert script_failure_cause(envelope(stderr=stderr)) == 'AssertionError (File "/scripts/job.py", line 2)'
+
+
+def test_an_ignored_exception_is_not_the_cause():
+    """Python reports an exception raised in ``__del__`` (or another unraisable hook) and carries on;
+    the run then fails for its own reason."""
+    stderr = "\n".join([
+        "Exception ignored while calling deallocator <function A.__del__ at 0x14b7c81547d0>:",
+        "Traceback (most recent call last):",
+        '  File "/scripts/job.py", line 4, in __del__',
+        "ValueError: in del",
+        "fatal: config missing",
+    ])
+
+    assert script_failure_cause(envelope(stderr=stderr)) == "fatal: config missing"
+
+
 def test_traceback_header_alone_is_never_the_cause():
     error = envelope(stderr="Traceback (most recent call last):", stdout="partial sync of 3 feeds")
 

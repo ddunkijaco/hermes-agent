@@ -26,14 +26,21 @@ _CHILD_DASHBOARD_WARNING = (
 )
 
 # A stream's traceback names the failure structurally: after its last ``Traceback (most recent call
-# last):`` header, the exception line is the last line at column 0 (frames and source lines are
-# indented). That holds for exceptions not named ``...Error`` (``KeyboardInterrupt``,
+# last):`` header, the exception line is the FIRST line at column 0 (frames and source lines are
+# indented). Anything after it is not the exception: a note, the rest of a multi-line message
+# (pydantic's field list), or whatever the script logged or printed after ``log.exception`` /
+# ``traceback.print_exc()``. That holds for exceptions not named ``...Error`` (``KeyboardInterrupt``,
 # ``subprocess.TimeoutExpired``, ``requests.exceptions.ReadTimeout``) and in a chained traceback
 # picks the exception that escaped. A message-less one (a bare ``assert`` -> ``AssertionError``)
 # gets its innermost ``File "...", line N`` frame so two crashes on different lines stay apart.
 # An exception group's traceback (``+ Exception Group Traceback ...``) boxes everything, its own
 # ``ExceptionGroup: ...`` line included, behind ``|``; that line stands in for the column-0 one.
 _TRACEBACK_HEADER = "Traceback (most recent call last):"
+# Python reports an exception from ``__del__`` or another unraisable hook as "Exception ignored ...",
+# with a traceback, and carries on: that block never says why the run failed.
+_IGNORED_PREFIX = "Exception ignored"
+# ``PYTHON_COLORS=1`` / ``FORCE_COLOR=1`` colour tracebacks even when stderr is a pipe.
+_ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
 _FRAME_LINE = re.compile(r'^[\s|]+(File ".*", line \d+)')
 _GROUP_LINE = re.compile(r"^\s*\|\s([\w.]*ExceptionGroup\b.*)$")
 # Without a traceback: a logged exception line (``KeyError: ...``), the last one; then a line that
@@ -67,13 +74,28 @@ def _traceback_exception(lines: list[str]) -> Optional[str]:
     if not headers:
         return None
     tail = lines[headers[-1] + 1:]
-    exception = next((line.rstrip() for line in reversed(tail) if line[:1].strip()), None)
-    if exception is None:
-        exception = next((m.group(1) for line in tail if (m := _GROUP_LINE.match(line))), None)
-    if exception is None or ":" in exception:
+    end = next((i for i, line in enumerate(tail) if line[:1].strip()), None)
+    if end is None:
+        return next((m.group(1) for line in tail if (m := _GROUP_LINE.match(line))), None)
+    exception = tail[end].rstrip()
+    if ":" in exception:
         return exception
-    frame = next((m.group(1) for line in reversed(tail) if (m := _FRAME_LINE.match(line))), None)
+    frame = next((m.group(1) for line in reversed(tail[:end]) if (m := _FRAME_LINE.match(line))), None)
     return f"{exception} ({frame})" if frame else exception
+
+
+def _drop_ignored_tracebacks(lines: list[str]) -> list[str]:
+    """``lines`` without each "Exception ignored ..." block (its line, traceback and exception line)."""
+    kept: list[str] = []
+    skipping = False
+    for line in lines:
+        if line.startswith(_IGNORED_PREFIX):
+            skipping = True
+        elif skipping and line[:1].strip() and not _is_traceback_header(line):
+            skipping = False  # this column-0 line is the ignored exception itself
+        elif not skipping:
+            kept.append(line)
+    return kept
 
 
 def _stream_cause(lines: list[str]) -> Optional[str]:
@@ -99,7 +121,10 @@ def script_failure_cause(error: str) -> Optional[str]:
     head = _RUNNER_HEAD.match(text)
     if head is None:
         return None
-    streams = [[line for line in s.splitlines() if line.strip()] for s in _split_streams(text[head.end():])]
+    streams = [
+        _drop_ignored_tracebacks([_ANSI_SGR.sub("", line) for line in s.splitlines() if line.strip()])
+        for s in _split_streams(text[head.end():])
+    ]
     lines = [line for stream in streams for line in stream]
     if not lines:
         return head.group(0)

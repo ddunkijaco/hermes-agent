@@ -621,10 +621,14 @@ only the ping is held back).
 
 A script-only (`no_agent`) job is keyed on the one line that says what broke,
 not on the start of its captured output: from stderr, else stdout, the exception
-line that ends its last traceback (so a chained traceback is keyed on the
-exception that escaped, `KeyboardInterrupt` or `subprocess.TimeoutExpired`
+line of its last traceback, which is the first unindented line after the last
+`Traceback (most recent call last):`. A chained traceback is keyed on the
+exception that escaped, `KeyboardInterrupt` and `subprocess.TimeoutExpired`
 included, and a message-less one such as a bare `assert` also names its
-`File "...", line N`), else the last logged exception line (`KeyError: ...`),
+`File "...", line N`. Notes, the rest of a multi-line message and anything
+logged or printed after the traceback don't count, nor does a traceback Python
+reports as `Exception ignored ...`. Without a traceback, the last logged
+exception line (`KeyError: ...`) is used,
 else the first line that starts with `error:` or
 `fatal:` or carries an `ERROR`/`FATAL`/`CRITICAL` log level, else the first
 output line. The dashboard basic-auth startup warning a script that imports
