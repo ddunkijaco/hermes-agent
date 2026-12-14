@@ -611,8 +611,9 @@ it. Any run that reaches the model clears the hold. One-shot jobs are not held.
 
 A recurring job that keeps failing with the *same* error alerts you **once**,
 not on every run. Each failure is recorded as a durable **incident**, keyed by
-the job plus a normalized signature of the error text (case, whitespace and
-measured durations such as `idle for 603s` are ignored), in the same per-agent
+the job plus a normalized signature of the error text (case, whitespace,
+measured durations such as `idle for 603s` and dates and times such as
+`2026-12-13 10:00:01,123` are ignored), in the same per-agent
 ledger database as the execution history; the first failure of a signature is
 always delivered, and repeats are then withheld while the incident is `alerted`
 (the run is still recorded — `hermes cron runs` and the failure streak see it,
@@ -630,7 +631,8 @@ configured`) is skipped when another line follows it, so two
 different failures after that warning are two incidents, and the same failure
 with or without it is one. The same line sets the incident's type; a
 `rate_limit` type needs actual throttling (`429`, `rate limit exceeded`,
-`quota exceeded`, `too many requests`, a usage limit), not advice such as
+`rate_limit_exceeded`, `quota exceeded`, `exceeded your current quota`, `too many
+requests`, a usage limit), not advice such as
 "set a token for higher rate limits".
 
 ```yaml

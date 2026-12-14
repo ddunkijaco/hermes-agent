@@ -33,8 +33,8 @@ INCIDENT_STATES = ("detected", "alerted", "resolved", "closed")
 # Each ``rate_limit`` phrase reports throttling that happened. Advice text a script prints in
 # passing ("set HF_TOKEN to enable higher rate limits", "daily quota report") is not one.
 _RATE_LIMIT_PHRASES = (
-    r"\b429\b", "rate limit exceeded", "rate limit reached", "quota exceeded",
-    "too many requests", "usage limit",
+    r"\b429\b", "rate limit exceeded", "rate limit reached", "rate_limit_exceeded", "quota exceeded",
+    "exceeded your current quota", "too many requests", "usage limit",
 )
 _FAILURE_TYPE_ORDER = (
     ("rate_limit", _RATE_LIMIT_PHRASES),
@@ -51,6 +51,13 @@ _MAX_SIGNATURE_ERROR_CHARS = 200
 # failure, so they are masked out of the signature. Status codes and other numbers still count.
 _DURATION_RE = re.compile(
     r"\b\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b"
+)
+# Likewise the wall-clock stamps a logged failure carries ("2026-12-13 10:00:01,123 ERROR ...",
+# ISO instants, bare "10:00:01"): the same failure on the next run or day keeps its incident.
+# Matched on normalized (lowercased) text, so the ISO "T"/"Z" are lowercase here.
+_TIMESTAMP_RE = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}(?:[t ]\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:z|[+-]\d{2}:?\d{2})?)?\b"
+    r"|\b\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?\b"
 )
 
 _lock = threading.RLock()
@@ -136,7 +143,8 @@ def _redact_error(error: str) -> str:
 
 def _error_signature(job_id: str, error: str) -> str:
     """Dedup key: stable for same job + same normalized error prefix."""
-    normalized = _DURATION_RE.sub("#s", _normalize_error(error))[:_MAX_SIGNATURE_ERROR_CHARS]
+    masked = _TIMESTAMP_RE.sub("#t", _normalize_error(error))
+    normalized = _DURATION_RE.sub("#s", masked)[:_MAX_SIGNATURE_ERROR_CHARS]
     return hashlib.sha256(job_id.encode() + normalized.encode()).hexdigest()[:12]
 
 
@@ -161,7 +169,7 @@ def _classify_failure_type(error: str) -> str:
 
 def upsert_incident(
     job_id: str, error: str, *, job_name: Optional[str] = None, failure_type: Optional[str] = None,
-    output_file: Optional[str] = None, script_cause: Optional[str] = None,
+    output_file: Optional[str] = None, signature_text: Optional[str] = None,
 ) -> tuple[str, bool]:
     """Record (or refresh) the incident for ``job_id`` + ``error``; returns ``(incident_id,
     is_new)``. An existing row for the signature refreshes
@@ -169,17 +177,15 @@ def upsert_incident(
     closed, while a ``resolved`` one (job recovered, then broke the same way again) re-opens as
     ``detected`` so the operator is alerted once more. A changed error text mints a new incident.
 
-    ``script_cause`` (``cron.failure_cause.script_failure_cause``) replaces ``error`` as the
-    signature and classification input; ``error`` is still what the row stores."""
+    ``signature_text`` (e.g. a script failure's cause line) replaces ``error`` as the signature
+    and classification input; ``error`` is still what the row stores."""
     job_id = str(job_id or "")
-    basis = error if script_cause is None else script_cause
+    basis = error if signature_text is None else signature_text
     sig = _error_signature(job_id, basis)
     stored_error = _redact_error(error)
     incident_id = _incident_id(job_id, sig)
     now = _hermes_now().isoformat()
     failure_type = failure_type or _classify_failure_type(basis)
-    if script_cause is not None and failure_type == "unknown":
-        failure_type = "script"  # the cause line names nothing more specific than its script
     output_file = str(output_file) if output_file is not None else None
 
     with _transaction() as conn:

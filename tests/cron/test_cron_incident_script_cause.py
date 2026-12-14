@@ -137,7 +137,41 @@ def test_notice_neither_leads_with_the_warning_nor_echoes_the_cause():
         assert "dashboard" not in notice and cause not in notice
 
 
+def test_same_timestamped_failure_on_two_days_is_one_incident(store):
+    job = _script_job()
+    _, monday = _file(job, envelope(stderr="2026-12-14 10:00:01,123 ERROR sync failed: remote closed"))
+    _, tuesday = _file(job, envelope(stderr="2026-12-15 10:00:07,906 ERROR sync failed: remote closed"))
+
+    assert monday["id"] == tuesday["id"]
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    ("deadline 2026-12-14T10:00:01Z passed", "deadline 2026-12-15T09:58:44.120+01:00 passed"),
+    ("lock held since 2026-12-14 10:00", "lock held since 2026-12-15 23:59"),
+    ("[10:00:01] worker died", "[23:14:55.5] worker died"),
+])
+def test_signature_ignores_dates_and_times(first, second):
+    assert incidents._error_signature("job", first) == incidents._error_signature("job", second)
+
+
+def test_signature_still_tells_different_numbers_apart():
+    assert incidents._error_signature("job", "HTTP 502 from api") != incidents._error_signature("job", "HTTP 503 from api")
+
+
+def test_signature_text_keys_without_a_script_label(store):
+    """``upsert_incident`` is script-agnostic: a signature text that names nothing is ``unknown``,
+    and the stored error is still the full text."""
+    incident_id, _ = store.upsert_incident("job", "full text", signature_text="KeyError: 'x'")
+    same_id, _ = store.upsert_incident("job", "other full text", signature_text="KeyError: 'x'")
+
+    row = store.get_incident(incident_id)
+    assert same_id == incident_id
+    assert row["failure_type"] == "unknown" and row["error"] == "other full text"
+
+
 @pytest.mark.parametrize("error", [
+    "You exceeded your current quota, please check your plan and billing details.",
+    "openai error code rate_limit_exceeded",
     "HTTP 429 Too Many Requests",
     "openai.RateLimitError: Error code: 429",
     "Rate limit exceeded for model x",
