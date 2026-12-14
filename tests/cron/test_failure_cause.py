@@ -145,6 +145,63 @@ def test_fatal_line_quoting_the_warning_text_is_kept():
     assert script_failure_cause(error) == f"FATAL: {CHILD_WARNING} (gateway refused)"
 
 
+def _traceback(*frames_then_exception: str) -> str:
+    return "\n".join(["Traceback (most recent call last):", *frames_then_exception])
+
+
+def test_bare_assert_names_its_frame():
+    stderr = _traceback(
+        '  File "/scripts/x.py", line 3, in <module>',
+        "    main()",
+        '  File "/scripts/x.py", line 9, in main',
+        "    assert rows",
+        "           ^^^^",
+        "AssertionError",
+    )
+
+    assert script_failure_cause(envelope(stderr=stderr)) == 'AssertionError (File "/scripts/x.py", line 9)'
+
+
+def test_message_less_raise_and_interrupt_are_the_cause_not_the_header():
+    for exception in ("RuntimeError", "KeyboardInterrupt"):
+        stderr = _traceback('  File "/scripts/x.py", line 4, in <module>', f"    raise {exception}", exception)
+
+        assert script_failure_cause(envelope(stderr=stderr)) == f'{exception} (File "/scripts/x.py", line 4)'
+
+
+def test_exception_types_not_named_error_are_found_from_the_traceback():
+    for exception in (
+        "subprocess.TimeoutExpired: Command '['rsync', '-a']' timed out after 30 seconds",
+        "requests.exceptions.ReadTimeout: HTTPSConnectionPool(host='x.test', port=443): Read timed out.",
+    ):
+        stderr = _traceback('  File "/scripts/x.py", line 7, in <module>', "    run()", exception)
+
+        assert script_failure_cause(envelope(stderr=f"{CHILD_WARNING}\n{stderr}")) == exception
+
+
+def test_exception_group_traceback_is_keyed_on_the_group():
+    """The shape Python prints: the group's own line sits inside the box, nothing at column 0."""
+    stderr = "\n".join([
+        "  + Exception Group Traceback (most recent call last):",
+        '  |   File "/scripts/x.py", line 1, in <module>',
+        "  |     raise ExceptionGroup('many', [ValueError('a'), TypeError('b')])",
+        "  | ExceptionGroup: many (2 sub-exceptions)",
+        "  +-+---------------- 1 ----------------",
+        "    | ValueError: a",
+        "    +---------------- 2 ----------------",
+        "    | TypeError: b",
+        "    +------------------------------------",
+    ])
+
+    assert script_failure_cause(envelope(stderr=stderr)) == "ExceptionGroup: many (2 sub-exceptions)"
+
+
+def test_traceback_header_alone_is_never_the_cause():
+    error = envelope(stderr="Traceback (most recent call last):", stdout="partial sync of 3 feeds")
+
+    assert script_failure_cause(error) == "partial sync of 3 feeds"
+
+
 def test_non_runner_text_has_no_script_cause():
     assert script_failure_cause("Provider timeout: read timed out") is None
     assert script_failure_cause("Script timed out after 60s: /scripts/x.py") is None

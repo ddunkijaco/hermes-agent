@@ -189,7 +189,7 @@ def test_failure_type_classification(monkeypatch, tmp_path):
         ("something completely unexpected happened", "unknown"),
     ]
     for error, expected in cases:
-        assert inc._classify_failure_type(error) == expected, (error, expected)
+        assert inc.classify_failure_type(error) == expected, (error, expected)
 
 
 # ── Lifecycle / ack ────────────────────────────────────────────────────────

@@ -57,7 +57,7 @@ _DURATION_RE = re.compile(
 # Matched on normalized (lowercased) text, so the ISO "T"/"Z" are lowercase here.
 _TIMESTAMP_RE = re.compile(
     r"\b\d{4}-\d{2}-\d{2}(?:[t ]\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:z|[+-]\d{2}:?\d{2})?)?\b"
-    r"|\b\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?\b"
+    r"|(?<![:\d])\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?(?![:\d])"  # not inside a MAC or an IPv6 tail
 )
 
 _lock = threading.RLock()
@@ -152,7 +152,7 @@ def _incident_id(job_id: str, error_sig: str) -> str:
     return f"{job_id[:6]}_{error_sig}"
 
 
-def _classify_failure_type(error: str) -> str:
+def classify_failure_type(error: str) -> str:
     """Classify a failure from error-text keywords; ``unknown`` is the default."""
     text = _normalize_error(error)
     if not text:
@@ -185,7 +185,7 @@ def upsert_incident(
     stored_error = _redact_error(error)
     incident_id = _incident_id(job_id, sig)
     now = _hermes_now().isoformat()
-    failure_type = failure_type or _classify_failure_type(basis)
+    failure_type = failure_type or classify_failure_type(basis)
     output_file = str(output_file) if output_file is not None else None
 
     with _transaction() as conn:

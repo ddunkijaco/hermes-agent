@@ -137,6 +137,28 @@ def test_notice_neither_leads_with_the_warning_nor_echoes_the_cause():
         assert "dashboard" not in notice and cause not in notice
 
 
+def _crash(*lines):
+    return envelope(stderr="\n".join([CHILD_WARNING, "Traceback (most recent call last):", *lines]))
+
+
+def test_two_bare_asserts_on_different_lines_are_two_incidents(store):
+    job = _script_job()
+    _, first = _file(job, _crash('  File "/scripts/x.py", line 9, in main', "    assert rows", "AssertionError"))
+    _, second = _file(job, _crash('  File "/scripts/x.py", line 14, in main', "    assert feed", "AssertionError"))
+
+    assert first["id"] != second["id"]
+
+
+@pytest.mark.parametrize("exception", [
+    "subprocess.TimeoutExpired: Command '['rsync', '-a']' timed out after 30 seconds",
+    "requests.exceptions.ReadTimeout: HTTPSConnectionPool(host='x.test', port=443): Read timed out.",
+])
+def test_timeout_crashes_keep_the_timeout_label(store, exception):
+    _, row = _file(_script_job(), _crash('  File "/scripts/x.py", line 7, in <module>', "    run()", exception))
+
+    assert row["failure_type"] == "timeout"
+
+
 def test_same_timestamped_failure_on_two_days_is_one_incident(store):
     job = _script_job()
     _, monday = _file(job, envelope(stderr="2026-12-14 10:00:01,123 ERROR sync failed: remote closed"))
@@ -152,6 +174,14 @@ def test_same_timestamped_failure_on_two_days_is_one_incident(store):
 ])
 def test_signature_ignores_dates_and_times(first, second):
     assert incidents._error_signature("job", first) == incidents._error_signature("job", second)
+
+
+@pytest.mark.parametrize(("first", "second"), [
+    ("interface 10:20:30:40:50:60 down", "interface 10:20:30:40:50:61 down"),
+    ("route via fe80::12:34:56 lost", "route via fe80::12:34:57 lost"),
+])
+def test_signature_keeps_digit_only_macs_and_ipv6_tails(first, second):
+    assert incidents._error_signature("job", first) != incidents._error_signature("job", second)
 
 
 def test_signature_still_tells_different_numbers_apart():
@@ -180,7 +210,7 @@ def test_signature_text_keys_without_a_script_label(store):
     "You've hit your usage limit. Try again in 3 hours.",
 ])
 def test_real_throttling_is_rate_limit(error):
-    assert incidents._classify_failure_type(error) == "rate_limit"
+    assert incidents.classify_failure_type(error) == "rate_limit"
 
 
 @pytest.mark.parametrize("error", [
@@ -189,4 +219,4 @@ def test_real_throttling_is_rate_limit(error):
     "Daily quota report written to /tmp/q.json, then the job crashed",
 ])
 def test_advice_text_is_not_rate_limit(error):
-    assert incidents._classify_failure_type(error) != "rate_limit"
+    assert incidents.classify_failure_type(error) != "rate_limit"

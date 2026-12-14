@@ -620,9 +620,12 @@ always delivered, and repeats are then withheld while the incident is `alerted`
 only the ping is held back).
 
 A script-only (`no_agent`) job is keyed on the one line that says what broke,
-not on the start of its captured output: from stderr, else stdout, the last
-exception line (`KeyError: ...`, so a chained traceback is keyed on the
-exception that escaped), else the first line that starts with `error:` or
+not on the start of its captured output: from stderr, else stdout, the exception
+line that ends its last traceback (so a chained traceback is keyed on the
+exception that escaped, `KeyboardInterrupt` or `subprocess.TimeoutExpired`
+included, and a message-less one such as a bare `assert` also names its
+`File "...", line N`), else the last logged exception line (`KeyError: ...`),
+else the first line that starts with `error:` or
 `fatal:` or carries an `ERROR`/`FATAL`/`CRITICAL` log level, else the first
 output line. The dashboard basic-auth startup warning a script that imports
 Hermes prints in a child process (a line starting `dashboard-auth-basic:

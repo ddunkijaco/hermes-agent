@@ -25,10 +25,20 @@ _CHILD_DASHBOARD_WARNING = (
     "password is configured"
 )
 
-# Lines that state the failure, strongest first. An exception line (``KeyError: ...``) wins, and the
-# LAST one in a stream: it ends the traceback, and in a chained traceback it is the exception that
-# escaped. Then a line that starts with ``error:``/``fatal:`` or carries a logger level token.
-# "error" mid-sentence ("last error: none") is neither.
+# A stream's traceback names the failure structurally: after its last ``Traceback (most recent call
+# last):`` header, the exception line is the last line at column 0 (frames and source lines are
+# indented). That holds for exceptions not named ``...Error`` (``KeyboardInterrupt``,
+# ``subprocess.TimeoutExpired``, ``requests.exceptions.ReadTimeout``) and in a chained traceback
+# picks the exception that escaped. A message-less one (a bare ``assert`` -> ``AssertionError``)
+# gets its innermost ``File "...", line N`` frame so two crashes on different lines stay apart.
+# An exception group's traceback (``+ Exception Group Traceback ...``) boxes everything, its own
+# ``ExceptionGroup: ...`` line included, behind ``|``; that line stands in for the column-0 one.
+_TRACEBACK_HEADER = "Traceback (most recent call last):"
+_FRAME_LINE = re.compile(r'^[\s|]+(File ".*", line \d+)')
+_GROUP_LINE = re.compile(r"^\s*\|\s([\w.]*ExceptionGroup\b.*)$")
+# Without a traceback: a logged exception line (``KeyError: ...``), the last one; then a line that
+# starts with ``error:``/``fatal:`` or carries a logger level token. "error" mid-sentence ("last
+# error: none") is neither.
 _EXCEPTION_LINE = re.compile(r"^[\w.]*(?:Error|Exception|Exit)\s*:")
 _LOGGED_ERROR_LINE = re.compile(r"^(?i:error|fatal)\s*:|\b(?:ERROR|FATAL|CRITICAL)\b")
 
@@ -43,38 +53,60 @@ def _split_streams(body: str) -> tuple[str, str]:
     return "", ""
 
 
-def _real_lines(stream: str) -> list[str]:
-    return [line.strip() for line in stream.splitlines() if line.strip()]
+def _is_child_warning(line: str) -> bool:
+    return line.startswith(_CHILD_DASHBOARD_WARNING)
+
+
+def _is_traceback_header(line: str) -> bool:
+    return line.strip().endswith(_TRACEBACK_HEADER)
+
+
+def _traceback_exception(lines: list[str]) -> Optional[str]:
+    """The exception line of the stream's last traceback (raw lines, indentation kept), or None."""
+    headers = [i for i, line in enumerate(lines) if _is_traceback_header(line)]
+    if not headers:
+        return None
+    tail = lines[headers[-1] + 1:]
+    exception = next((line.rstrip() for line in reversed(tail) if line[:1].strip()), None)
+    if exception is None:
+        exception = next((m.group(1) for line in tail if (m := _GROUP_LINE.match(line))), None)
+    if exception is None or ":" in exception:
+        return exception
+    frame = next((m.group(1) for line in reversed(tail) if (m := _FRAME_LINE.match(line))), None)
+    return f"{exception} ({frame})" if frame else exception
+
+
+def _stream_cause(lines: list[str]) -> Optional[str]:
+    if (exception := _traceback_exception(lines)) is not None:
+        return exception
+    stripped = [line.strip() for line in lines if line.strip()]
+    exceptions = [line for line in stripped if _EXCEPTION_LINE.match(line)]
+    if exceptions:
+        return exceptions[-1]
+    return next((line for line in stripped if _LOGGED_ERROR_LINE.search(line)), None)
 
 
 def script_failure_cause(error: str) -> Optional[str]:
     """The diagnostic line of a script-runner exit envelope, or None when *error* is not one.
 
     Order: the child-only dashboard warning is dropped when another real line follows it; then,
-    stderr before stdout, a stream's last exception line, else its first logged error line; else
-    the first remaining line. A run with no output keeps its ``Script exited with code N`` head
-    rather than inventing a cause.
+    stderr before stdout, the exception line of a stream's last traceback, else its last logged
+    exception line, else its first logged error line; else the first remaining line (never a
+    traceback header). A run with no output keeps its ``Script exited with code N`` head rather
+    than inventing a cause.
     """
     text = str(error or "").strip()
     head = _RUNNER_HEAD.match(text)
     if head is None:
         return None
-    stderr, stdout = _split_streams(text[head.end():])
-    streams = [_real_lines(stderr), _real_lines(stdout)]
+    streams = [[line for line in s.splitlines() if line.strip()] for s in _split_streams(text[head.end():])]
     lines = [line for stream in streams for line in stream]
     if not lines:
         return head.group(0)
     if not all(_is_child_warning(line) for line in lines):
         streams = [[line for line in s if not _is_child_warning(line)] for s in streams]
     for stream in streams:
-        exceptions = [line for line in stream if _EXCEPTION_LINE.match(line)]
-        if exceptions:
-            return exceptions[-1]
-        logged = next((line for line in stream if _LOGGED_ERROR_LINE.search(line)), None)
-        if logged is not None:
-            return logged
-    return next(line for stream in streams for line in stream)
-
-
-def _is_child_warning(line: str) -> bool:
-    return line.startswith(_CHILD_DASHBOARD_WARNING)
+        if (cause := _stream_cause(stream)) is not None:
+            return cause
+    rest = [line.strip() for stream in streams for line in stream if not _is_traceback_header(line)]
+    return rest[0] if rest else head.group(0)

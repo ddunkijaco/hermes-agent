@@ -365,11 +365,11 @@ def _upsert_incident_for_failure(
     as if none existed."""
     try:
         from cron.failure_cause import script_failure_cause
-        from cron.incidents import _classify_failure_type, get_incident, upsert_incident
+        from cron.incidents import classify_failure_type, get_incident, upsert_incident
 
         error = str(error or "")
         cause = script_failure_cause(error) if job.get("no_agent") else None
-        if cause is not None and failure_type is None and _classify_failure_type(cause) == "unknown":
+        if cause is not None and failure_type is None and classify_failure_type(cause) == "unknown":
             failure_type = "script"  # the cause line names nothing more specific than its script
         incident_id, _is_new = upsert_incident(
             job["id"], error, job_name=job.get("name"),
