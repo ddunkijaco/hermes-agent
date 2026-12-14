@@ -25,13 +25,12 @@ _CHILD_DASHBOARD_WARNING = (
     "password is configured"
 )
 
-# A line that states the failure: an exception line (``KeyError: ...``, a traceback's last line),
-# an ``error:``/``fatal:`` prefix, or a log record at ERROR/FATAL/CRITICAL level.
-_EXPLICIT_ERROR_LINE = re.compile(
-    r"^\s*[\w.]*(?:Error|Exception|Exit)\s*:"
-    r"|\b(?i:error|fatal)\b\s*:"
-    r"|\b(?:ERROR|FATAL|CRITICAL)\b"
-)
+# Lines that state the failure, strongest first. An exception line (``KeyError: ...``) wins, and the
+# LAST one in a stream: it ends the traceback, and in a chained traceback it is the exception that
+# escaped. Then a line that starts with ``error:``/``fatal:`` or carries a logger level token.
+# "error" mid-sentence ("last error: none") is neither.
+_EXCEPTION_LINE = re.compile(r"^[\w.]*(?:Error|Exception|Exit)\s*:")
+_LOGGED_ERROR_LINE = re.compile(r"^(?i:error|fatal)\s*:|\b(?:ERROR|FATAL|CRITICAL)\b")
 
 
 def _split_streams(body: str) -> tuple[str, str]:
@@ -51,9 +50,10 @@ def _real_lines(stream: str) -> list[str]:
 def script_failure_cause(error: str) -> Optional[str]:
     """The diagnostic line of a script-runner exit envelope, or None when *error* is not one.
 
-    Order: the child-only dashboard warning is dropped when another real line follows it; then an
-    explicit error line from stderr, else from stdout; else the first remaining line. A run with no
-    output keeps its ``Script exited with code N`` head rather than inventing a cause.
+    Order: the child-only dashboard warning is dropped when another real line follows it; then,
+    stderr before stdout, a stream's last exception line, else its first logged error line; else
+    the first remaining line. A run with no output keeps its ``Script exited with code N`` head
+    rather than inventing a cause.
     """
     text = str(error or "").strip()
     head = _RUNNER_HEAD.match(text)
@@ -64,10 +64,17 @@ def script_failure_cause(error: str) -> Optional[str]:
     lines = [line for stream in streams for line in stream]
     if not lines:
         return head.group(0)
-    if any(_CHILD_DASHBOARD_WARNING not in line for line in lines):
-        streams = [[line for line in s if _CHILD_DASHBOARD_WARNING not in line] for s in streams]
+    if not all(_is_child_warning(line) for line in lines):
+        streams = [[line for line in s if not _is_child_warning(line)] for s in streams]
     for stream in streams:
-        for line in stream:
-            if _EXPLICIT_ERROR_LINE.search(line):
-                return line
+        exceptions = [line for line in stream if _EXCEPTION_LINE.match(line)]
+        if exceptions:
+            return exceptions[-1]
+        logged = next((line for line in stream if _LOGGED_ERROR_LINE.search(line)), None)
+        if logged is not None:
+            return logged
     return next(line for stream in streams for line in stream)
+
+
+def _is_child_warning(line: str) -> bool:
+    return line.startswith(_CHILD_DASHBOARD_WARNING)

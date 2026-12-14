@@ -619,11 +619,14 @@ always delivered, and repeats are then withheld while the incident is `alerted`
 only the ping is held back).
 
 A script-only (`no_agent`) job is keyed on the one line that says what broke,
-not on the start of its captured output: an explicit error line from stderr
-(`KeyError: ...`, `error: ...`, `fatal: ...`), else from stdout, else the first
+not on the start of its captured output: from stderr, else stdout, the last
+exception line (`KeyError: ...`, so a chained traceback is keyed on the
+exception that escaped), else the first line that starts with `error:` or
+`fatal:` or carries an `ERROR`/`FATAL`/`CRITICAL` log level, else the first
 output line. The dashboard basic-auth startup warning a script that imports
-Hermes prints in a child process (`username is set but neither password_hash
-nor password is configured`) is skipped when another line follows it, so two
+Hermes prints in a child process (a line starting `dashboard-auth-basic:
+dashboard.basic_auth.username is set but neither password_hash nor password is
+configured`) is skipped when another line follows it, so two
 different failures after that warning are two incidents, and the same failure
 with or without it is one. The same line sets the incident's type; a
 `rate_limit` type needs actual throttling (`429`, `rate limit exceeded`,

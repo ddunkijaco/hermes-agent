@@ -105,6 +105,46 @@ def test_long_warning_preamble_still_yields_the_real_cause():
     assert script_failure_cause(error) == "ConnectionRefusedError: [Errno 111] postgres:5432"
 
 
+def test_crash_after_logged_retries_is_keyed_on_the_crash():
+    stderr = "\n".join([
+        CHILD_WARNING,
+        "2026-12-13 10:00:01,123 ERROR urllib3 retrying (1/3)",
+        "Traceback (most recent call last):",
+        '  File "/scripts/x.py", line 9, in <module>',
+        "ConnectionError: host down",
+    ])
+
+    assert script_failure_cause(envelope(stderr=stderr)) == "ConnectionError: host down"
+
+
+def test_chained_traceback_is_keyed_on_the_final_exception():
+    stderr = "\n".join([
+        "Traceback (most recent call last):",
+        '  File "/scripts/x.py", line 3, in <module>',
+        "KeyError: 'a'",
+        "",
+        "During handling of the above exception, another exception occurred:",
+        "",
+        "Traceback (most recent call last):",
+        '  File "/scripts/x.py", line 5, in <module>',
+        "RuntimeError: feed broken",
+    ])
+
+    assert script_failure_cause(envelope(stderr=stderr)) == "RuntimeError: feed broken"
+
+
+def test_error_word_mid_line_is_not_an_error_line():
+    error = envelope(stderr="checked 3 feeds, last error: none\nTypeError: x")
+
+    assert script_failure_cause(error) == "TypeError: x"
+
+
+def test_fatal_line_quoting_the_warning_text_is_kept():
+    error = envelope(stderr=f"FATAL: {CHILD_WARNING} (gateway refused)\nmore")
+
+    assert script_failure_cause(error) == f"FATAL: {CHILD_WARNING} (gateway refused)"
+
+
 def test_non_runner_text_has_no_script_cause():
     assert script_failure_cause("Provider timeout: read timed out") is None
     assert script_failure_cause("Script timed out after 60s: /scripts/x.py") is None
