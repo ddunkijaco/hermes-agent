@@ -618,6 +618,18 @@ always delivered, and repeats are then withheld while the incident is `alerted`
 (the run is still recorded — `hermes cron runs` and the failure streak see it,
 only the ping is held back).
 
+A script-only (`no_agent`) job is keyed on the one line that says what broke,
+not on the start of its captured output: an explicit error line from stderr
+(`KeyError: ...`, `error: ...`, `fatal: ...`), else from stdout, else the first
+output line. The dashboard basic-auth startup warning a script that imports
+Hermes prints in a child process (`username is set but neither password_hash
+nor password is configured`) is skipped when another line follows it, so two
+different failures after that warning are two incidents, and the same failure
+with or without it is one. The same line sets the incident's type; a
+`rate_limit` type needs actual throttling (`429`, `rate limit exceeded`,
+`quota exceeded`, `too many requests`, a usage limit), not advice such as
+"set a token for higher rate limits".
+
 ```yaml
 cron:
   failure_repeat_alert_hours: 6   # still broken after this long → one reminder ping,

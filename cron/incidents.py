@@ -30,8 +30,14 @@ EXECUTIONS_FILE: Optional[Path] = None
 # ``resolved``: the job ran OK after the failure (auto); ``closed``: the operator acked the signature
 # and wants it silent. Only ``closed`` is terminal; a repeat of a resolved error re-opens it.
 INCIDENT_STATES = ("detected", "alerted", "resolved", "closed")
+# Each ``rate_limit`` phrase reports throttling that happened. Advice text a script prints in
+# passing ("set HF_TOKEN to enable higher rate limits", "daily quota report") is not one.
+_RATE_LIMIT_PHRASES = (
+    r"\b429\b", "rate limit exceeded", "rate limit reached", "quota exceeded",
+    "too many requests", "usage limit",
+)
 _FAILURE_TYPE_ORDER = (
-    ("rate_limit", (r"\b429\b", "rate limit", "usage limit", "quota")),
+    ("rate_limit", _RATE_LIMIT_PHRASES),
     ("timeout", ("timeout", "timed out")),
     ("auth", (r"\b401\b", "unauthorized", "authentication", "auth")),
     ("delivery", ("delivery", "deliver", "delivering")),
@@ -155,19 +161,25 @@ def _classify_failure_type(error: str) -> str:
 
 def upsert_incident(
     job_id: str, error: str, *, job_name: Optional[str] = None, failure_type: Optional[str] = None,
-    output_file: Optional[str] = None,
+    output_file: Optional[str] = None, script_cause: Optional[str] = None,
 ) -> tuple[str, bool]:
     """Record (or refresh) the incident for ``job_id`` + ``error``; returns ``(incident_id,
     is_new)``. An existing row for the signature refreshes
     ``last_seen_at``/``error``/``failure_type``/``output_file`` and keeps its state — a ``closed`` incident stays
     closed, while a ``resolved`` one (job recovered, then broke the same way again) re-opens as
-    ``detected`` so the operator is alerted once more. A changed error text mints a new incident."""
+    ``detected`` so the operator is alerted once more. A changed error text mints a new incident.
+
+    ``script_cause`` (``cron.failure_cause.script_failure_cause``) replaces ``error`` as the
+    signature and classification input; ``error`` is still what the row stores."""
     job_id = str(job_id or "")
-    sig = _error_signature(job_id, error)
+    basis = error if script_cause is None else script_cause
+    sig = _error_signature(job_id, basis)
     stored_error = _redact_error(error)
     incident_id = _incident_id(job_id, sig)
     now = _hermes_now().isoformat()
-    failure_type = failure_type or _classify_failure_type(error)
+    failure_type = failure_type or _classify_failure_type(basis)
+    if script_cause is not None and failure_type == "unknown":
+        failure_type = "script"  # the cause line names nothing more specific than its script
     output_file = str(output_file) if output_file is not None else None
 
     with _transaction() as conn:

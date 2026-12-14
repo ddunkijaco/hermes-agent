@@ -364,11 +364,14 @@ def _upsert_incident_for_failure(
     already went out) -> suppress the per-run ping. Store errors log at debug; the caller delivers
     as if none existed."""
     try:
+        from cron.failure_cause import script_failure_cause
         from cron.incidents import get_incident, upsert_incident
 
+        error = str(error or "")
         incident_id, _is_new = upsert_incident(
-            job["id"], str(error or ""), job_name=job.get("name"),
-            output_file=output_file, failure_type=failure_type)
+            job["id"], error, job_name=job.get("name"),
+            output_file=output_file, failure_type=failure_type,
+            script_cause=script_failure_cause(error) if job.get("no_agent") else None)
         incident = get_incident(incident_id)
         state = incident.get("state") if incident else None
         withheld = state == "closed" or (state == "alerted" and _repeat_alert_withheld(incident))

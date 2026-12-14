@@ -1,0 +1,110 @@
+"""The one cause line a failed script run is filed and labelled under.
+
+A script that imports Hermes in a child process prints the dashboard basic-auth startup warning
+(the child env deliberately lacks the dashboard password) before whatever really broke, so the
+runner envelope's first characters are the same harmless warning for every failure.
+"""
+
+from __future__ import annotations
+
+from cron.failure_cause import script_failure_cause
+
+CHILD_WARNING = (
+    "dashboard-auth-basic: dashboard.basic_auth.username is set but neither password_hash nor "
+    "password is configured. Provide one of them (password_hash is preferred — compute it with "
+    "plugins.dashboard_auth.basic.hash_password)."
+)
+GEMINI_KEY_LINE = (
+    "Provider 'gemini' is set in config.yaml but no API key was found. Set the GEMINI_API_KEY "
+    "environment variable, or switch to a different provider with `hermes model`."
+)
+HF_ADVISORY = (
+    "Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to "
+    "enable higher rate limits and faster downloads."
+)
+
+
+def envelope(code: int = 1, *, stderr: str = "", stdout: str = "") -> str:
+    """The failure text ``cron.scheduler_script._run_job_script`` returns for a non-zero exit."""
+    parts = [f"Script exited with code {code}"]
+    if stderr:
+        parts.append(f"stderr:\n{stderr}")
+    if stdout:
+        parts.append(f"stdout:\n{stdout}")
+    return "\n".join(parts)
+
+
+def test_child_warning_is_skipped_for_the_line_after_it():
+    error = envelope(stderr=f"{CHILD_WARNING}\nbackup target /mnt/pg is unavailable")
+
+    assert script_failure_cause(error) == "backup target /mnt/pg is unavailable"
+
+
+def test_explicit_exception_line_beats_earlier_chatter():
+    stderr = "\n".join([
+        CHILD_WARNING,
+        "loading 3 feeds",
+        "Traceback (most recent call last):",
+        '  File "/scripts/x.py", line 4, in <module>',
+        '    raise KeyError("feed_url")',
+        "KeyError: 'feed_url'",
+    ])
+
+    assert script_failure_cause(envelope(stderr=stderr)) == "KeyError: 'feed_url'"
+
+
+def test_error_prefixed_line_counts_as_explicit():
+    stderr = f"{CHILD_WARNING}\nsyncing 12 items\nerror: remote rejected the push"
+
+    assert script_failure_cause(envelope(stderr=stderr)) == "error: remote rejected the push"
+
+
+def test_stdout_cause_used_when_stderr_has_only_the_warning():
+    error = envelope(stderr=CHILD_WARNING, stdout="checking session\nFATAL: signed out of the store account")
+
+    assert script_failure_cause(error) == "FATAL: signed out of the store account"
+
+
+def test_stderr_explicit_line_beats_stdout_explicit_line():
+    error = envelope(stderr=f"{CHILD_WARNING}\nRuntimeError: lock held", stdout="Error: partial run")
+
+    assert script_failure_cause(error) == "RuntimeError: lock held"
+
+
+def test_first_real_line_when_nothing_is_explicit():
+    error = envelope(stderr=f"{CHILD_WARNING}\n{GEMINI_KEY_LINE}\n{HF_ADVISORY}")
+
+    assert script_failure_cause(error) == GEMINI_KEY_LINE
+
+
+def test_warning_alone_is_kept_as_the_cause():
+    assert script_failure_cause(envelope(stderr=CHILD_WARNING)) == CHILD_WARNING
+
+
+def test_warning_followed_only_by_blank_lines_is_kept():
+    assert script_failure_cause(envelope(stderr=f"{CHILD_WARNING}\n\n   \n")) == CHILD_WARNING
+
+
+def test_genuine_dashboard_auth_failure_is_not_filtered():
+    gateway_side = "dashboard-auth-basic: login failed for user 'admin': password does not match"
+    error = envelope(stderr=f"{gateway_side}\nretrying in 5s")
+
+    assert script_failure_cause(error) == gateway_side
+
+
+def test_no_output_keeps_the_exit_code_line():
+    assert script_failure_cause(envelope(2)) == "Script exited with code 2"
+
+
+def test_long_warning_preamble_still_yields_the_real_cause():
+    preamble = "\n".join([CHILD_WARNING] * 4)
+    assert len(preamble) > 500
+
+    error = envelope(stderr=f"{preamble}\nConnectionRefusedError: [Errno 111] postgres:5432")
+
+    assert script_failure_cause(error) == "ConnectionRefusedError: [Errno 111] postgres:5432"
+
+
+def test_non_runner_text_has_no_script_cause():
+    assert script_failure_cause("Provider timeout: read timed out") is None
+    assert script_failure_cause("Script timed out after 60s: /scripts/x.py") is None
