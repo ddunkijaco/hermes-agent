@@ -51,6 +51,7 @@ def _script_job():
 def _file(job, error):
     """File one failing run; returns ``(withheld, incident row)``."""
     withheld, incident_id = sched._upsert_incident_for_failure(job, error)
+    assert incident_id is not None, "the incident store must record the failure"
     return withheld, incidents.get_incident(incident_id)
 
 
@@ -123,6 +124,17 @@ def test_agent_job_errors_are_still_keyed_on_their_own_text(store):
 
     assert first["id"] == again["id"]
     assert first["failure_type"] == "timeout"
+
+
+def test_notice_neither_leads_with_the_warning_nor_echoes_the_cause():
+    """The chat notice for a script failure never carries captured output (it may hold
+    credentials the script printed); the cause line only keys and labels the incident."""
+    job = _script_job()
+    for cause in (GEMINI_KEY_LINE, "backup target /mnt/pg is unavailable"):
+        notice = sched._summarize_cron_failure_for_delivery(job, envelope(stderr=f"{CHILD_WARNING}\n{cause}"))
+
+        assert "No model was invoked" in notice
+        assert "dashboard" not in notice and cause not in notice
 
 
 @pytest.mark.parametrize("error", [
