@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 from agent.auxiliary_client import call_llm
 from agent.context_compressor import LEGACY_SUMMARY_PREFIX
 from agent.delegation_context import is_dispatcher_owned_worker_context
+from agent.orca_notes import strip_orca_notes
 from session_rules.turns import flatten_message_text
 
 logger = logging.getLogger(__name__)
@@ -318,9 +319,11 @@ def _attachment_only_opener(message: str) -> bool:
 
 
 def _summarize_user_message(user_message: str) -> str:
-    """Text worth titling: describe a ``/skill`` invocation (it embeds the whole skill body), then strip wrappers."""
+    """Text worth titling: drop Orca's leading notes, describe a ``/skill`` invocation (it embeds the whole
+    skill body), then strip wrappers."""
     if not user_message:
         return ""
+    user_message = strip_orca_notes(user_message)
     described = None
     try:
         from session_rules.turns import describe_skill_invocation
@@ -358,7 +361,10 @@ def build_title_input(user_message: str, title_preview: str | None = None) -> st
 
 def is_titleable_user_message(user_message: str, title_preview: str | None = None) -> bool:
     """False for machine-authored openers and turns that reduce to nothing once scaffolding is stripped."""
-    return (isinstance(user_message, str) and bool(user_message.strip()) and not user_message.lstrip().startswith(_MACHINE_PREFIXES)
+    if not isinstance(user_message, str):
+        return False
+    user_message = strip_orca_notes(user_message)
+    return (bool(user_message.strip()) and not user_message.lstrip().startswith(_MACHINE_PREFIXES)
             and bool(_summarize_user_message(user_message).strip())
             # An attachment-only opener (manual attach, no paste preview) is a
             # file drop, not a request: deriving its "title" from the message
@@ -369,6 +375,7 @@ def is_titleable_user_message(user_message: str, title_preview: str | None = Non
 
 def derive_title(user_message: str, title_preview: str | None = None) -> Optional[str]:
     """Instant title: first meaningful line trimmed to a word boundary. No model, never fails."""
+    user_message = strip_orca_notes(user_message)
     # Attachment-only opener, no paste preview: a file drop has no topic —
     # refuse rather than name the session after the truncated path (#92068).
     if _attachment_only_opener(user_message) and not is_titleable_user_message(user_message, title_preview):
